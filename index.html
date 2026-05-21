@@ -66,7 +66,7 @@
                 <div class="flex flex-col md:flex-row gap-6 mb-6">
                     <div class="flex-1 flex flex-col">
                         <span class="text-xs font-semibold text-gray-500 uppercase tracking-wider mb-2">原圖預覽</span>
-                        <div class="flex-1 min-h-[260px] max-h-[350px] bg-gray-100 rounded-lg border border-dashed border-gray-300 flex items-center justify-center overflow-hidden">
+                        <div class="flex-1 min-h-[260px] max-h-[350px] bg-gray-100 rounded-lg border border-dashed border-gray-300 flex items-center justify-center overflow-hidden cursor-crosshair">
                             <canvas id="originalCanvas" class="max-w-full max-h-[350px] object-contain hidden"></canvas>
                             <div id="originalPlaceholder" class="text-xs text-gray-400">請先選擇圖片</div>
                         </div>
@@ -114,7 +114,7 @@
                 </div>
                 
                 <div id="pickerStatus" class="mt-4 text-[11px] text-gray-500 italic">
-                    提示：點選左側原圖即可獲取顏色
+                    提示：點擊「點選背景色去背」後，點選左側原圖即可獲取顏色
                 </div>
             </div>
         </section>
@@ -138,7 +138,6 @@
         // 全局狀態變數
         let currentKeyword = "";
         let wikimediaOffset = 0;
-        let openversePage = 1;
         let fetchedImages = [];
         let selectedImageIndex = null;
         let selectedBlob = null;
@@ -177,6 +176,10 @@
         
         toleranceSlider.addEventListener("input", (e) => {
             toleranceVal.textContent = e.target.value;
+            // 如果已經選色了，調整滑桿時自動重新計算
+            if (pickedColor && selectedImageIndex !== null) {
+                fallbackSelectedColorRemove();
+            }
         });
 
         keywordInput.addEventListener("keypress", (e) => {
@@ -194,28 +197,19 @@
             }
             currentKeyword = input;
             wikimediaOffset = 0;
-            openversePage = 1;
             
             resetSelection();
             showStatus("搜尋中...");
             
             try {
-                let results = [];
-                // 優先調用 Wikimedia Commons
+                // 調用 Wikimedia 搜尋
                 const wikiImages = await fetchWikimediaImages(currentKeyword, wikimediaOffset);
-                results = results.concat(wikiImages);
                 
-                // 如果 Wikimedia 數量不夠 5 張，則調用 Openverse 補足
-                if (results.length < 5) {
-                    const openverseImages = await fetchOpenverseImages(currentKeyword, openversePage);
-                    results = results.concat(openverseImages);
-                }
-                
-                // 篩選尺寸並限制僅取 5 張
-                fetchedImages = filterImagesBySize(results).slice(0, 5);
+                // 篩選符合 800x600 尺寸的圖片
+                fetchedImages = filterImagesBySize(wikiImages).slice(0, 5);
                 
                 if (fetchedImages.length === 0) {
-                    showStatus("找不到圖片", true);
+                    showStatus("找不到符合尺寸的圖片，請嘗試其他關鍵字", true);
                     imageResultsGrid.innerHTML = "";
                 } else {
                     showStatus(`找到 ${fetchedImages.length} 張圖片`);
@@ -234,26 +228,18 @@
                 showStatus("請先輸入關鍵字", true);
                 return;
             }
-            wikimediaOffset += 5;
-            openversePage += 1;
+            // 往後推移搜尋基點
+            wikimediaOffset += 35;
             
             resetSelection();
             showStatus("搜尋中...");
             
             try {
-                let results = [];
                 const wikiImages = await fetchWikimediaImages(currentKeyword, wikimediaOffset);
-                results = results.concat(wikiImages);
-                
-                if (results.length < 5) {
-                    const openverseImages = await fetchOpenverseImages(currentKeyword, openversePage);
-                    results = results.concat(openverseImages);
-                }
-                
-                fetchedImages = filterImagesBySize(results).slice(0, 5);
+                fetchedImages = filterImagesBySize(wikiImages).slice(0, 5);
                 
                 if (fetchedImages.length === 0) {
-                    showStatus("找不到圖片", true);
+                    showStatus("後面沒有更多符合尺寸的圖片了", true);
                     imageResultsGrid.innerHTML = "";
                 } else {
                     showStatus(`找到 ${fetchedImages.length} 張圖片`);
@@ -265,11 +251,12 @@
         }
 
         /**
-         * 3. 獲取 Wikimedia Commons 的圖片資料
+         * 3. 獲取 Wikimedia Commons 的圖片資料（擴大單次撈取量至 35 張以利過濾大圖）
          */
         async function fetchWikimediaImages(keyword, offset) {
             try {
-                const url = `https://commons.wikimedia.org/w/api.php?action=query&format=json&origin=*&generator=search&gsrsearch=File:${encodeURIComponent(keyword)}&gsrnamespace=6&gsrlimit=15&prop=imageinfo&iiprop=url|size|extmetadata&gsroffset=${offset}`;
+                // API 網址：純關鍵字模糊搜尋
+                const url = `https://commons.wikimedia.org/w/api.php?action=query&format=json&origin=*&generator=search&gsrsearch=${encodeURIComponent(keyword)}&gsrnamespace=6&gsrlimit=35&prop=imageinfo&iiprop=url|size|extmetadata&gsroffset=${offset}`;
                 const response = await fetch(url);
                 const data = await response.json();
                 
@@ -295,47 +282,19 @@
                     };
                 }).filter(img => img !== null);
             } catch (e) {
-                return []; // 任一 API 失敗時不干擾整體運行
+                return [];
             }
         }
 
         /**
-         * 4. 獲取 Openverse 的圖片資料
-         */
-        async function fetchOpenverseImages(keyword, page) {
-            try {
-                const url = `https://api.openverse.org/v1/images/?q=${encodeURIComponent(keyword)}&page=${page}&page_size=15`;
-                const response = await fetch(url);
-                const data = await response.json();
-                
-                if (!data.results) return [];
-                
-                return data.results.map(item => ({
-                    title: item.title || "未命名",
-                    creator: item.creator || "未知作者",
-                    license: item.license ? item.license.toUpperCase() : "CC",
-                    licenseUrl: item.license_url,
-                    imageUrl: item.url,
-                    thumbnailUrl: item.thumbnail || item.url,
-                    sourceUrl: item.foreign_landing_url,
-                    width: item.width || 0,
-                    height: item.height || 0,
-                    provider: "Openverse"
-                }));
-            } catch (e) {
-                return []; // 任一 API 失敗時不干擾整體運行
-            }
-        }
-
-        /**
-         * 5. 根據解析度尺寸篩選圖片（至少 800 * 600）
+         * 4. 根據解析度尺寸篩選圖片（至少 800 * 600）
          */
         function filterImagesBySize(images) {
             return images.filter(img => img.width >= 800 && img.height >= 600);
         }
 
         /**
-         * 6. 渲染 5 張圖片卡片至畫面上
+         * 5. 渲染 5 張圖片卡片至畫面上
          */
         function renderImageCards() {
             imageResultsGrid.innerHTML = "";
@@ -371,10 +330,9 @@
         }
 
         /**
-         * 7. 處理選取特定圖片時的 UI 與資料更新
+         * 6. 處理選取特定圖片時的 UI 與資料更新
          */
         function selectImage(index) {
-            // 清除前一次的樣式
             if (selectedImageIndex !== null) {
                 const prevCard = document.getElementById(`card-${selectedImageIndex}`);
                 const prevBadge = document.getElementById(`badge-${selectedImageIndex}`);
@@ -384,7 +342,6 @@
             
             selectedImageIndex = index;
             
-            // 標示新選取圖片的外框與 Label
             const curCard = document.getElementById(`card-${index}`);
             const curBadge = document.getElementById(`badge-${index}`);
             if (curCard) curCard.classList.add("border-blue-500", "ring-2", "ring-blue-100");
@@ -395,13 +352,12 @@
         }
 
         /**
-         * 8. 將選定圖片下載為 Blob 並載入到 Canvas 畫布中
+         * 7. 將選定圖片下載為 Blob 並載入到 Canvas 畫布中
          */
         async function loadSelectedImage() {
             if (selectedImageIndex === null) return;
             const imgData = fetchedImages[selectedImageIndex];
             
-            // 重置預覽畫布狀態
             originalCanvas.classList.add("hidden");
             originalPlaceholder.classList.remove("hidden");
             originalPlaceholder.textContent = "載入中...";
@@ -416,9 +372,8 @@
             pickColorBtn.disabled = true;
 
             try {
-                // 將遠端圖片轉成 Blob，用以規避 CORS 限制並供給 AI 去背模組
+                // 將遠端圖片轉成 Blob 用以規避跨域限制
                 const response = await fetch(imgData.imageUrl);
-                selectedBlob = await response.json; // 先做測試或直截轉 blob
                 selectedBlob = await response.blob();
                 
                 const objectURL = URL.createObjectURL(selectedBlob);
@@ -432,12 +387,10 @@
                     originalPlaceholder.classList.add("hidden");
                     originalCanvas.classList.remove("hidden");
                     
-                    // 啟用相關去背控制鈕
                     aiRemoveBtn.disabled = false;
                     whiteRemoveBtn.disabled = false;
                     pickColorBtn.disabled = false;
                     
-                    // 呈現圖片授權標示
                     attributionContent.textContent = `圖片：${imgData.title}\n作者：${imgData.creator}\n授權：${imgData.license}\n來源：${imgData.sourceUrl}\n平台：${imgData.provider}`;
                     copyAttributionBtn.disabled = false;
                     
@@ -455,7 +408,7 @@
         }
 
         /**
-         * 9. 調用 @imgly/background-removal 模型執行 AI 去背
+         * 8. 調用 @imgly/background-removal 模型執行 AI 去背
          */
         async function removeSelectedImageBackground() {
             if (!selectedBlob) {
@@ -468,12 +421,11 @@
             showStatus("去背中...");
             
             try {
-                // 執行前端 AI 模型去背
                 const resultBlob = await removeBackground(selectedBlob);
                 showRemovedResult(resultBlob);
                 showStatus("去背完成");
             } catch (error) {
-                showStatus("AI 去背失敗", true);
+                showStatus("AI 去背失敗，請嘗試使用備用工具", true);
             } finally {
                 aiRemoveBtn.textContent = "一鍵去背";
                 aiRemoveBtn.disabled = false;
@@ -481,12 +433,11 @@
         }
 
         /**
-         * 10. 將去背成功後的影像渲染到右側結果 Canvas 畫布
+         * 9. 將去背成功後的影像渲染到右側結果 Canvas 畫布
          */
         function showRemovedResult(blobOrCanvas) {
             resultPlaceholder.classList.add("hidden");
             resultCanvas.classList.remove("hidden");
-            
             const ctx = resultCanvas.getContext("2d");
             
             if (blobOrCanvas instanceof Blob) {
@@ -502,6 +453,188 @@
                 };
                 img.src = url;
             } else if (blobOrCanvas instanceof HTMLCanvasElement) {
-                // 如果傳入的是 Canvas 元素 (備用去背情境)
                 resultCanvas.width = blobOrCanvas.width;
                 resultCanvas.height = blobOrCanvas.height;
+                ctx.clearRect(0, 0, resultCanvas.width, resultCanvas.height);
+                ctx.drawImage(blobOrCanvas, 0, 0);
+                downloadBtn.disabled = false;
+            }
+        }
+
+        /**
+         * 10. 將結果 Canvas 輸出並觸發透明背景 PNG 下載
+         */
+        function downloadPNG() {
+            if (downloadBtn.disabled) return;
+            try {
+                const dataURL = resultCanvas.toDataURL("image/png");
+                const link = document.createElement("a");
+                link.download = "cc-image-removed-background.png";
+                link.href = dataURL;
+                link.click();
+            } catch (e) {
+                showStatus("尚未去背就下載", true);
+            }
+        }
+
+        /**
+         * 11. 複製授權標示文字到剪貼簿
+         */
+        async function copyAttribution() {
+            try {
+                await navigator.clipboard.writeText(attributionContent.textContent);
+                const originalText = copyAttributionBtn.textContent;
+                copyAttributionBtn.textContent = "已複製！";
+                setTimeout(() => {
+                    copyAttributionBtn.textContent = originalText;
+                }, 2000);
+            } catch (err) {
+                showStatus("複製標示失敗", true);
+            }
+        }
+
+        /**
+         * 12. 備用 Canvas 算法：白底去背
+         */
+        function fallbackWhiteRemove() {
+            if (selectedImageIndex === null) return;
+            
+            const tempCanvas = document.createElement("canvas");
+            tempCanvas.width = originalCanvas.width;
+            tempCanvas.height = originalCanvas.height;
+            const ctx = tempCanvas.getContext("2d");
+            ctx.drawImage(originalCanvas, 0, 0);
+            
+            const imgData = ctx.getImageData(0, 0, tempCanvas.width, tempCanvas.height);
+            const data = imgData.data;
+            const tolerance = parseInt(toleranceSlider.value);
+            const threshold = 255 - tolerance;
+            
+            for (let i = 0; i < data.length; i += 4) {
+                const r = data[i];
+                const g = data[i+1];
+                const b = data[i+2];
+                if (r >= threshold && g >= threshold && b >= threshold) {
+                    data[i+3] = 0;
+                }
+            }
+            
+            ctx.putImageData(imgData, 0, 0);
+            showRemovedResult(tempCanvas);
+            showStatus("去背完成（Canvas 備用白底）");
+        }
+
+        /**
+         * 13. 啟動滴管選取背景色狀態
+         */
+        function enablePickColor() {
+            isPickingColor = true;
+            pickerStatus.textContent = "請點選左側原圖以抓取色彩...";
+            pickerStatus.classList.add("text-blue-600", "font-bold");
+        }
+
+        /**
+         * 14. 點擊 Canvas 抓取背景像素之 RGBA
+         */
+        function pickBackgroundColor(event) {
+            if (!isPickingColor) return;
+            
+            const rect = originalCanvas.getBoundingClientRect();
+            const scaleX = originalCanvas.width / rect.width;
+            const scaleY = originalCanvas.height / rect.height;
+            
+            const x = (event.clientX - rect.left) * scaleX;
+            const y = (event.clientY - rect.top) * scaleY;
+            
+            const ctx = originalCanvas.getContext("2d");
+            const pixel = ctx.getImageData(x, y, 1, 1).data;
+            
+            pickedColor = { r: pixel[0], g: pixel[1], b: pixel[2] };
+            pickerStatus.textContent = `已選取色彩: rgb(${pickedColor.r}, ${pickedColor.g}, ${pickedColor.b})`;
+            pickerStatus.classList.remove("text-blue-600", "font-bold");
+            isPickingColor = false;
+            
+            fallbackSelectedColorRemove();
+        }
+
+        /**
+         * 15. 備用 Canvas 算法：指定色彩去背
+         */
+        function fallbackSelectedColorRemove() {
+            if (!pickedColor) return;
+            
+            const tempCanvas = document.createElement("canvas");
+            tempCanvas.width = originalCanvas.width;
+            tempCanvas.height = originalCanvas.height;
+            const ctx = tempCanvas.getContext("2d");
+            ctx.drawImage(originalCanvas, 0, 0);
+            
+            const imgData = ctx.getImageData(0, 0, tempCanvas.width, tempCanvas.height);
+            const data = imgData.data;
+            const tolerance = parseInt(toleranceSlider.value);
+            
+            for (let i = 0; i < data.length; i += 4) {
+                const r = data[i];
+                const g = data[i+1];
+                const b = data[i+2];
+                
+                const distance = Math.sqrt(
+                    Math.pow(r - pickedColor.r, 2) +
+                    Math.pow(g - pickedColor.g, 2) +
+                    Math.pow(b - pickedColor.b, 2)
+                );
+                
+                if (distance < (tolerance * 4.4)) {
+                    data[i+3] = 0;
+                }
+            }
+            
+            ctx.putImageData(imgData, 0, 0);
+            showRemovedResult(tempCanvas);
+            showStatus("去背完成（Canvas 選色去背）");
+        }
+
+        /**
+         * 16. 狀態列文字與錯誤警告之更新顯示
+         */
+        function showStatus(message, isError = false) {
+            statusIndicator.textContent = message;
+            if (isError) {
+                statusIndicator.className = "mt-3 text-xs font-semibold text-red-500 min-h-[1.25rem]";
+            } else {
+                statusIndicator.className = "mt-3 text-xs font-medium text-blue-600 min-h-[1.25rem]";
+            }
+        }
+
+        /**
+         * 17. 清除目前選圖狀態與所有去背結果
+         */
+        function resetSelection() {
+            selectedImageIndex = null;
+            selectedBlob = null;
+            pickedColor = null;
+            isPickingColor = false;
+            
+            originalCanvas.classList.add("hidden");
+            originalPlaceholder.classList.remove("hidden");
+            originalPlaceholder.textContent = "請先選擇圖片";
+            
+            resultCanvas.classList.add("hidden");
+            resultPlaceholder.classList.remove("hidden");
+            resultPlaceholder.textContent = "去背結果會顯示在這裡";
+            
+            aiRemoveBtn.disabled = true;
+            downloadBtn.disabled = true;
+            whiteRemoveBtn.disabled = true;
+            pickColorBtn.disabled = true;
+            copyAttributionBtn.disabled = true;
+            
+            attributionContent.textContent = "尚未選擇圖片";
+            pickerStatus.textContent = "提示：點擊「點選背景色去背」後，點選左側原圖即可獲取顏色";
+            pickerStatus.className = "mt-4 text-[11px] text-gray-500 italic";
+        }
+        
+        window.selectImage = selectImage;
+    </script>
+</body>
+</html>
